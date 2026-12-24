@@ -207,6 +207,24 @@ private:
     // one can actually read it.
     std::chrono::steady_clock::time_point shader_notice_until{};
 
+    // PortStar: Stars Deluxe HD overlay (SDXOVL3) composited as one RGBA8 textured quad.
+    static constexpr u32 kStarsWidth = 1280;
+    static constexpr u32 kStarsHeight = 720;
+    void PrepareStarsOverlay(const Layout::FramebufferLayout& layout);
+    void RecordStarsOverlay();
+    vk::ShaderModule stars_fragment_shader{};
+    vk::Pipeline stars_pipeline{};
+    vk::Image stars_image{};
+    VmaAllocation stars_image_allocation{};
+    vk::ImageView stars_image_view{};
+    vk::Sampler stars_sampler{};
+    vk::UniqueDescriptorPool stars_descriptor_pool{};
+    vk::DescriptorSet stars_descriptor_set{};
+    vk::Buffer stars_staging_buffer{};
+    VmaAllocation stars_staging_allocation{};
+    void* stars_staging_mapped = nullptr;
+    bool stars_draw_pending = false;
+
     bool isSecondaryWindow = false;
     bool secondaryWindowEnabled = false;
     bool screenRendered = false;

@@ -28,6 +28,9 @@
 #include "video_core/host_shaders/vulkan_overlay_frag.h"
 #include "video_core/host_shaders/vulkan_overlay_vert.h"
 #include "video_core/overlay_geometry.h"
+#include "video_core/stars_overlay_host.h"
+#include "video_core/stars_overlay_raster.h"
+#include "video_core/host_shaders/vulkan_stars_overlay_frag.h"
 #include "video_core/renderer_vulkan/overlay_font.h"
 
 #include <algorithm>
@@ -195,6 +198,13 @@ RendererVulkan::~RendererVulkan() {
     device.destroySampler(overlay_font_sampler);
     device.destroyImageView(overlay_font_view);
     vmaDestroyImage(instance.GetAllocator(), overlay_font_image, overlay_font_allocation);
+
+    device.destroyPipeline(stars_pipeline);
+    device.destroyShaderModule(stars_fragment_shader);
+    device.destroySampler(stars_sampler);
+    device.destroyImageView(stars_image_view);
+    vmaDestroyImage(instance.GetAllocator(), stars_image, stars_image_allocation);
+    vmaDestroyBuffer(instance.GetAllocator(), stars_staging_buffer, stars_staging_allocation);
 }
 
 std::array<bool, 3> RendererVulkan::GetPresentedScreens() const {
@@ -610,6 +620,101 @@ void RendererVulkan::CreateOverlayFont() {
         .pImageInfo = &image_desc,
     };
     device.updateDescriptorSets(write, {});
+
+    // PortStar: RGBA8 image the Stars Deluxe HD overlay (SDXOVL3) is rasterized into.
+    stars_fragment_shader = Compile(HostShaders::VULKAN_STARS_OVERLAY_FRAG,
+                                    vk::ShaderStageFlagBits::eFragment, device);
+    const vk::ImageCreateInfo stars_image_info = {
+        .imageType = vk::ImageType::e2D,
+        .format = vk::Format::eR8G8B8A8Unorm,
+        .extent = {kStarsWidth, kStarsHeight, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = vk::SampleCountFlagBits::e1,
+        .usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+    };
+    const VmaAllocationCreateInfo stars_alloc_info = {
+        .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+    };
+    VkImage unsafe_stars_image{};
+    VkImageCreateInfo unsafe_stars_info = static_cast<VkImageCreateInfo>(stars_image_info);
+    result = vmaCreateImage(instance.GetAllocator(), &unsafe_stars_info, &stars_alloc_info,
+                            &unsafe_stars_image, &stars_image_allocation, nullptr);
+    if (result != VK_SUCCESS) [[unlikely]] {
+        LOG_CRITICAL(Render_Vulkan, "Failed allocating stars overlay image with error {}", result);
+        UNREACHABLE();
+    }
+    stars_image = vk::Image{unsafe_stars_image};
+    stars_image_view = device.createImageView({
+        .image = stars_image,
+        .viewType = vk::ImageViewType::e2D,
+        .format = vk::Format::eR8G8B8A8Unorm,
+        .subresourceRange{
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+    });
+    stars_sampler = device.createSampler({
+        .magFilter = vk::Filter::eLinear,
+        .minFilter = vk::Filter::eLinear,
+        .mipmapMode = vk::SamplerMipmapMode::eNearest,
+        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+        .anisotropyEnable = false,
+        .compareEnable = false,
+        .borderColor = vk::BorderColor::eFloatTransparentBlack,
+        .unnormalizedCoordinates = false,
+    });
+    stars_descriptor_pool = device.createDescriptorPoolUnique({
+        .maxSets = 1,
+        .poolSizeCount = 1,
+        .pPoolSizes = &pool_size,
+    });
+    stars_descriptor_set = device.allocateDescriptorSets({
+        .descriptorPool = *stars_descriptor_pool,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &set_layout,
+    })[0];
+    const vk::DescriptorImageInfo stars_image_desc = {
+        .sampler = stars_sampler,
+        .imageView = stars_image_view,
+        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+    };
+    const vk::WriteDescriptorSet stars_write = {
+        .dstSet = stars_descriptor_set,
+        .dstBinding = 0,
+        .dstArrayElement = 0,
+        .descriptorCount = 1,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .pImageInfo = &stars_image_desc,
+    };
+    device.updateDescriptorSets(stars_write, {});
+    const vk::BufferCreateInfo stars_staging_create = {
+        .size = static_cast<vk::DeviceSize>(kStarsWidth) * kStarsHeight * 4,
+        .usage = vk::BufferUsageFlagBits::eTransferSrc,
+    };
+    const VmaAllocationCreateInfo stars_staging_alloc = {
+        .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
+                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+    };
+    VkBuffer unsafe_stars_staging{};
+    VmaAllocationInfo staging_mapped_info{};
+    VkBufferCreateInfo unsafe_stars_staging_info = static_cast<VkBufferCreateInfo>(stars_staging_create);
+    result = vmaCreateBuffer(instance.GetAllocator(), &unsafe_stars_staging_info, &stars_staging_alloc,
+                             &unsafe_stars_staging, &stars_staging_allocation, &staging_mapped_info);
+    stars_staging_mapped = staging_mapped_info.pMappedData;
+    if (result != VK_SUCCESS) [[unlikely]] {
+        LOG_CRITICAL(Render_Vulkan, "Failed allocating stars overlay staging buffer with error {}",
+                     result);
+        UNREACHABLE();
+    }
+    stars_staging_buffer = vk::Buffer{unsafe_stars_staging};
 }
 
 void RendererVulkan::BuildLayouts() {
@@ -1023,6 +1128,38 @@ void RendererVulkan::BuildPipelines() {
             instance.GetDevice().createGraphicsPipeline({}, overlay_pipeline_info);
         ASSERT_MSG(result == vk::Result::eSuccess, "Unable to build overlay pipeline");
         overlay_pipeline = pipeline;
+
+        // PortStar: Stars Deluxe HD overlay quad (RGBA8 image, straight alpha).
+        const std::array stars_shader_stages = {
+            vk::PipelineShaderStageCreateInfo{
+                .stage = vk::ShaderStageFlagBits::eVertex,
+                .module = overlay_vertex_shader,
+                .pName = "main",
+            },
+            vk::PipelineShaderStageCreateInfo{
+                .stage = vk::ShaderStageFlagBits::eFragment,
+                .module = stars_fragment_shader,
+                .pName = "main",
+            },
+        };
+        const vk::GraphicsPipelineCreateInfo stars_pipeline_info = {
+            .stageCount = static_cast<u32>(stars_shader_stages.size()),
+            .pStages = stars_shader_stages.data(),
+            .pVertexInputState = &overlay_vertex_input,
+            .pInputAssemblyState = &overlay_input_assembly,
+            .pViewportState = &overlay_viewport,
+            .pRasterizationState = &overlay_raster,
+            .pMultisampleState = &overlay_multisample,
+            .pDepthStencilState = &overlay_depth,
+            .pColorBlendState = &overlay_color_blending,
+            .pDynamicState = &overlay_dynamic,
+            .layout = *overlay_pipeline_layout,
+            .renderPass = main_present_window.Renderpass(),
+        };
+        const auto [stars_result, stars_pipe] =
+            instance.GetDevice().createGraphicsPipeline({}, stars_pipeline_info);
+        ASSERT_MSG(stars_result == vk::Result::eSuccess, "Unable to build stars overlay pipeline");
+        stars_pipeline = stars_pipe;
     }
 }
 
@@ -1451,6 +1588,7 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
 #ifdef ENABLE_LSFG_VK
     frame->overlay_offset = 0;
 #endif
+    PrepareStarsOverlay(overlay_layout);
     OverlayDraw fps_overlay = PrepareFpsOverlay(overlay_layout, frame);
     OverlayDraw shader_notice = PrepareShaderNotice(overlay_layout, frame);
     OverlayDraw toast = PrepareToast(overlay_layout, frame);
@@ -1510,6 +1648,7 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
         RecordOverlay(std::move(toast));
         RecordOverlay(std::move(quick_menu));
     }
+    RecordStarsOverlay();
 
     scheduler.Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRenderPass(); });
 }
@@ -1688,6 +1827,111 @@ void RendererVulkan::RecordOverlays(vk::CommandBuffer cmdbuf, vk::Buffer vertex_
     }
 }
 #endif
+
+void RendererVulkan::PrepareStarsOverlay(const Layout::FramebufferLayout& layout) {
+    stars_draw_pending = false;
+    static VideoCore::Stars::Host host;
+    static VideoCore::Stars::Rasterizer raster(static_cast<int>(kStarsWidth),
+                                               static_cast<int>(kStarsHeight));
+    static const auto origin = std::chrono::steady_clock::now();
+    if (!system.IsPoweredOn()) {
+        host.Reset();
+        return;
+    }
+    const u64 now_ms = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - origin)
+            .count());
+    if (!host.Update(system, now_ms)) {
+        return;
+    }
+    const auto& t = layout.top_screen;
+    const VideoCore::Stars::PictureRect picture{
+        static_cast<int>(t.left), static_cast<int>(t.top),
+        static_cast<int>(t.right > t.left ? t.right - t.left : 0),
+        static_cast<int>(t.bottom > t.top ? t.bottom - t.top : 0)};
+    if (picture.w <= 0 || picture.h <= 0 || stars_staging_mapped == nullptr) {
+        return;
+    }
+    raster.Clear();
+    raster.RenderLayers(host.GetTracker().VisibleLayers(now_ms), picture);
+    if (!raster.HasContent()) {
+        return;
+    }
+    const auto& pixels = raster.Pixels();
+    std::memcpy(stars_staging_mapped, pixels.data(), pixels.size());
+    scheduler.Record([this](vk::CommandBuffer cmdbuf) {
+        const vk::ImageSubresourceRange range{
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        };
+        const vk::ImageMemoryBarrier to_transfer{
+            .srcAccessMask = vk::AccessFlagBits::eNone,
+            .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .oldLayout = vk::ImageLayout::eUndefined,
+            .newLayout = vk::ImageLayout::eTransferDstOptimal,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = stars_image,
+            .subresourceRange = range,
+        };
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
+                               vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, to_transfer);
+        const vk::BufferImageCopy copy{
+            .bufferOffset = 0,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource{
+                .aspectMask = vk::ImageAspectFlagBits::eColor,
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+            .imageOffset = {0, 0, 0},
+            .imageExtent = {kStarsWidth, kStarsHeight, 1},
+        };
+        cmdbuf.copyBufferToImage(stars_staging_buffer, stars_image,
+                                 vk::ImageLayout::eTransferDstOptimal, copy);
+        const vk::ImageMemoryBarrier to_shader{
+            .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .dstAccessMask = vk::AccessFlagBits::eShaderRead,
+            .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+            .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = stars_image,
+            .subresourceRange = range,
+        };
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                               vk::PipelineStageFlagBits::eFragmentShader, {}, {}, {}, to_shader);
+    });
+    stars_draw_pending = true;
+}
+
+void RendererVulkan::RecordStarsOverlay() {
+    if (!stars_draw_pending) {
+        return;
+    }
+    stars_draw_pending = false;
+    // Full picture quad: NDC x,y + UV (image row 0 = top = NDC y -1).
+    static constexpr std::array<float, 24> quad = {
+        -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+        -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 0.0f, 1.0f,
+    };
+    auto [data, offset, invalidate] = overlay_vertex_buffer.Map(sizeof(quad), 16);
+    std::memcpy(data, quad.data(), sizeof(quad));
+    overlay_vertex_buffer.Commit(sizeof(quad));
+    const u32 base_vertex = static_cast<u32>(offset) / (sizeof(float) * 4);
+    scheduler.Record([this, base_vertex](vk::CommandBuffer cmdbuf) {
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, stars_pipeline);
+        cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *overlay_pipeline_layout, 0,
+                                  stars_descriptor_set, {});
+        cmdbuf.bindVertexBuffers(0, overlay_vertex_buffer.Handle(), {0});
+        cmdbuf.draw(6, 1, base_vertex, 0);
+    });
+}
 
 void RendererVulkan::RecordOverlay(OverlayDraw overlay) {
     if (overlay.batches.empty()) {

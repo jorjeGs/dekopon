@@ -18,7 +18,7 @@ make -C "$DEPS/deko3d-ex" -j"$(nproc)"
 make -C "$DEPS/libnx-dlink" -j"$(nproc)"
 
 echo ">>> libuamrt (host + dnro + rust sysroot)"
-(
+if [ -f "$DEPS/libuamrt/build-dnro/source/uamrt.dnro" ] && [ -x "$DEPS/libuamrt/build/source/uamrt" ]; then echo "    (ya construido, se omite)"; else (
   cd "$DEPS/libuamrt"
   ./cross/rust/build-std-sysroot.sh
   meson setup build --wipe 2>/dev/null || meson setup build
@@ -26,7 +26,7 @@ echo ">>> libuamrt (host + dnro + rust sysroot)"
   meson setup build-dnro --cross-file cross/switch-dnro.cross -Druntime=true -Ddnro=true -Ddlink_dir="$DEPS/libnx-dlink" --wipe 2>/dev/null || \
     meson setup build-dnro --cross-file cross/switch-dnro.cross -Druntime=true -Ddnro=true -Ddlink_dir="$DEPS/libnx-dlink"
   ninja -C build-dnro
-)
+); fi
 
 echo ">>> nxvk dnro glue (archives built on the host by the workflow)"
 ( cd "$DEPS/nxvk" && DLINK="$DEPS/libnx-dlink" bash switch/build/build-dnro.sh )

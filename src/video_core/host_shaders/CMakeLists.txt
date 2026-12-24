@@ -31,6 +31,7 @@ set(SHADER_FILES
     vulkan_cursor.vert
     vulkan_overlay.frag
     vulkan_overlay.vert
+    vulkan_stars_overlay.frag
 )
 
 set(SHADER_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/include)
