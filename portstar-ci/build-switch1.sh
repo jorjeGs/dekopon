@@ -7,6 +7,12 @@ cd /src
 DEPS=/src/portstar-deps
 export PATH="/root/.cargo/bin:${PATH}"
 
+# dekodef / dekomme (host tools deko3d-ex needs to generate its headers)
+if ! command -v dekodef >/dev/null 2>&1 && [ -d "$DEPS/dekotools" ]; then
+  echo ">>> dekotools (host tools)"
+  ( cd "$DEPS/dekotools" && rm -rf /tmp/dekotools-build && meson setup /tmp/dekotools-build --prefix=/usr/local >/dev/null && ninja -C /tmp/dekotools-build >/dev/null && meson install -C /tmp/dekotools-build >/dev/null )
+fi
+
 echo ">>> deko3d-ex + libnx-dlink"
 make -C "$DEPS/deko3d-ex" -j"$(nproc)"
 make -C "$DEPS/libnx-dlink" -j"$(nproc)"
