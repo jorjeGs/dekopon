@@ -21,6 +21,8 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     overlay.h
     overlay_geometry.cpp
     overlay_geometry.h
+    stars_overlay_reader.cpp
+    stars_overlay_reader.h
     renderer_vulkan/overlay_font.cpp
     renderer_vulkan/overlay_font.h
     pica_types.h
