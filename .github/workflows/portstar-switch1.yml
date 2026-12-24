@@ -1,0 +1,36 @@
+name: portstar-switch1
+on:
+  workflow_dispatch:
+  push:
+    branches: [portstar]
+    paths: ['src/video_core/stars_overlay_*', 'portstar-ci/**', '.github/workflows/portstar-switch1.yml']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Sibling deps (deko3d-ex, libnx-dlink, libuamrt, nxvk)
+        run: |
+          mkdir -p portstar-deps && cd portstar-deps
+          git clone --depth 1 https://github.com/PalindromicBreadLoaf/deko3d-ex.git
+          git clone --depth 1 -b TLS-support https://github.com/PalindromicBreadLoaf/libnx-dlink.git
+          git clone --depth 1 https://github.com/PalindromicBreadLoaf/libuamrt.git
+          git clone --depth 1 -b switch-dlink https://github.com/PalindromicBreadLoaf/nxvk.git
+      - name: NXVK driver archives (docker)
+        run: |
+          cd portstar-deps/nxvk
+          sudo make CONTAINER=docker image
+          make CONTAINER=docker
+      - name: Toolchain image
+        run: docker build -t portstar-switch1 -f portstar-ci/Dockerfile portstar-ci
+      - name: Build NRO
+        run: docker run --rm -v "${{ github.workspace }}:/src" portstar-switch1 bash portstar-ci/build-switch1.sh
+      - name: Upload NRO
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dekopon-portstar-nro
+          path: build/switch/src/citra_switch/dekopon.nro
+          if-no-files-found: error
